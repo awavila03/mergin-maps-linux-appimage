@@ -1,0 +1,60 @@
+Subject: Linux desktop: install xcbglintegrations, platforminputcontexts, Wayland plugins
+
+Base: MerginMaps/mobile e7000722e8402c92a26b6f598b46faaa6c084c3f
+---
+diff --git a/cmake/InstallStep.cmake b/cmake/InstallStep.cmake
+index b075f67..8a64dc2 100644
+--- a/cmake/InstallStep.cmake
++++ b/cmake/InstallStep.cmake
+@@ -87,6 +87,15 @@ elseif (LNX)
+     DESTINATION lib64
+     FILES_MATCHING
+     PATTERN "*.so*"
++    # Never bundle graphics drivers or their loaders: they must come from the host
++    PATTERN "libGL.so*" EXCLUDE
++    PATTERN "libGLX*" EXCLUDE
++    PATTERN "libGLES*" EXCLUDE
++    PATTERN "libEGL*" EXCLUDE
++    PATTERN "libOpenGL*" EXCLUDE
++    PATTERN "libgbm*" EXCLUDE
++    PATTERN "libdrm*" EXCLUDE
++    PATTERN "libvulkan*" EXCLUDE
+   )
+ 
+ endif ()
+@@ -141,6 +150,35 @@ if (LNX)
+   )
+ endif ()
+ 
++# Desktop Linux platform integration plugins from our own Qt build. The triplet
++# is release-only, so no "*d.so" debug filter is applied here.
++if (LNX)
++  # Required: OpenGL (GLX/EGL) on X11, and input contexts (compose: dead keys)
++  set(required_linux_plugins_dirs xcbglintegrations platforminputcontexts)
++  foreach (plugins_dir ${required_linux_plugins_dirs})
++    if (NOT EXISTS "${Qt6_base_dir}/plugins/${plugins_dir}")
++      message(FATAL_ERROR "Required Qt plugin directory not found: ${Qt6_base_dir}/plugins/${plugins_dir}")
++    endif ()
++    install(DIRECTORY "${Qt6_base_dir}/plugins/${plugins_dir}"
++            DESTINATION ${CMAKE_INSTALL_BINDIR}
++    )
++  endforeach ()
++
++  # Optional: Wayland integrations for the platform plugin shipped in platforms/
++  set(optional_linux_plugins_dirs wayland-shell-integration wayland-decoration-client
++                                  wayland-graphics-integration-client
++  )
++  foreach (plugins_dir ${optional_linux_plugins_dirs})
++    if (EXISTS "${Qt6_base_dir}/plugins/${plugins_dir}")
++      install(DIRECTORY "${Qt6_base_dir}/plugins/${plugins_dir}"
++              DESTINATION ${CMAKE_INSTALL_BINDIR}
++      )
++    else ()
++      message(STATUS "Optional Qt plugin directory not found, skipped: ${plugins_dir}")
++    endif ()
++  endforeach ()
++endif ()
++
+ set(qt_libs
+     Bluetooth
+     Concurrent

@@ -1,0 +1,235 @@
+Subject: Linux desktop: native positioning (Qt Positioning / GeoClue2)
+
+Base: MerginMaps/mobile e7000722e8402c92a26b6f598b46faaa6c084c3f + 0001..0003
+---
+diff --git a/app/main.cpp b/app/main.cpp
+index 53682ea..fa1f05e 100644
+--- a/app/main.cpp
++++ b/app/main.cpp
+@@ -162,6 +162,7 @@
+ #define MM_LINUX_DESKTOP
+ #include <QDir>
+ #include <QFileInfo>
++#include <QRegularExpression>
+ 
+ // Creates the directory if needed and checks that it is writable
+ // (access(2) semantics, so read-only mounts are detected).
+@@ -226,6 +227,38 @@ static QString mmLinuxResourcesDir( const QString &dataDir )
+ 
+   return dataDir;
+ }
++
++// Desktop entry id (base name of the installed .desktop file), used by
++// GeoClue to identify and authorize the application.
++// Priority: MM_DESKTOP_ID, then GIO_LAUNCHED_DESKTOP_FILE (set when started
++// from a desktop menu, e.g. a Gear Lever entry), then "merginmaps".
++static QString mmDesktopId()
++{
++  static const QRegularExpression validId( QStringLiteral( "^[A-Za-z0-9_.-]+$" ) );
++  const QString fallbackId = QStringLiteral( "merginmaps" );
++
++  QString id = QString::fromLocal8Bit( qgetenv( "MM_DESKTOP_ID" ) ).trimmed();
++  if ( id.isEmpty() )
++  {
++    const QString launchedFile = QString::fromLocal8Bit( qgetenv( "GIO_LAUNCHED_DESKTOP_FILE" ) );
++    if ( !launchedFile.isEmpty() )
++      id = QFileInfo( launchedFile ).fileName();
++  }
++
++  if ( id.endsWith( QStringLiteral( ".desktop" ) ) )
++    id.chop( 8 );
++
++  if ( id.isEmpty() )
++    return fallbackId;
++
++  if ( !validId.match( id ).hasMatch() )
++  {
++    qWarning() << "Ignoring invalid desktop entry id:" << id;
++    return fallbackId;
++  }
++
++  return id;
++}
+ #endif
+ 
+ static QString getDataDir()
+@@ -530,6 +563,10 @@ int main( int argc, char *argv[] )
+   QCoreApplication::setApplicationName( "Input" ); // used by QSettings
+   QCoreApplication::setApplicationVersion( version );
+ 
++#ifdef MM_LINUX_DESKTOP
++  // Needed by the GeoClue position backend; also the Wayland app_id.
++  QGuiApplication::setDesktopFileName( mmDesktopId() );
++#endif
+ 
+ #ifdef ANDROID
+   // Fix rendering problems on some Android devices - see https://bugreports.qt.io/browse/QTBUG-134089
+@@ -582,6 +619,9 @@ int main( int argc, char *argv[] )
+ 
+   CoreUtils::setLogFilename( projectDir + "/.logs" );
+   CoreUtils::log( QStringLiteral( "AppState" ), QStringLiteral( "Application has started: %1 (%2)" ).arg( version ).arg( CoreUtils::appVersionCode() ) );
++#ifdef MM_LINUX_DESKTOP
++  CoreUtils::log( QStringLiteral( "AppState" ), QStringLiteral( "Desktop entry id: %1" ).arg( QGuiApplication::desktopFileName() ) );
++#endif
+ 
+   setEnvironmentQgisPrefixPath();
+ 
+diff --git a/app/position/positionkit.cpp b/app/position/positionkit.cpp
+index eaf2ddd..7048af9 100644
+--- a/app/position/positionkit.cpp
++++ b/app/position/positionkit.cpp
+@@ -225,7 +225,13 @@ AbstractPositionProvider *PositionKit::constructActiveProvider( const AppSetting
+ #endif
+     }
+     // desktop
++#if defined( Q_OS_LINUX ) && !defined( Q_OS_ANDROID ) && !defined( ANDROID )
++    // Desktop Linux: native positioning (Qt Positioning, GeoClue2 backend).
++    // The simulated provider stays available and can be selected manually.
++    return constructProvider( QStringLiteral( "internal" ), QStringLiteral( "devicegps" ) );
++#else
+     return constructProvider( QStringLiteral( "internal" ), QStringLiteral( "simulated" ) );
++#endif
+   }
+   if ( providerId == QStringLiteral( "devicegps" ) || providerId == QStringLiteral( "simulated" ) ||
+        providerId == QStringLiteral( "android_fused" ) || providerId == QStringLiteral( "android_gps" ) )
+diff --git a/app/position/providers/internalpositionprovider.cpp b/app/position/providers/internalpositionprovider.cpp
+index cbb00aa..a5b7cc0 100644
+--- a/app/position/providers/internalpositionprovider.cpp
++++ b/app/position/providers/internalpositionprovider.cpp
+@@ -14,6 +14,24 @@
+ #include "coreutils.h"
+ #include "inpututils.h"
+ 
++// Desktop Linux only. Qt also defines Q_OS_LINUX on Android, and upstream
++// guards Android code with ANDROID, so both macros are excluded.
++#if defined( Q_OS_LINUX ) && !defined( Q_OS_ANDROID ) && !defined( ANDROID )
++#define MM_LINUX_DESKTOP_POSITIONING
++#include <QCoreApplication>
++
++// Reuse strings that already have translations in other contexts
++static QString mmConnectingText()
++{
++  return QCoreApplication::translate( "MMBluetoothConnectionDrawer", "Connecting" );
++}
++
++static QString mmNoConnectionText()
++{
++  return QCoreApplication::translate( "BluetoothPositionProvider", "No connection" );
++}
++#endif
++
+ InternalPositionProvider::InternalPositionProvider( PositionTransformer &positionTransformer, QObject *parent )
+   : AbstractPositionProvider( QStringLiteral( "devicegps" ), QStringLiteral( "internal" ), tr( "Internal" ), positionTransformer, parent )
+ {
+@@ -24,6 +42,12 @@ InternalPositionProvider::InternalPositionProvider( PositionTransformer &positio
+     // let's have an update each second
+     mGpsPositionSource->setUpdateInterval( 1000 );
+ 
++#ifdef MM_LINUX_DESKTOP_POSITIONING
++    // Without preferred methods Qt asks GeoClue for accuracy level NONE
++    mGpsPositionSource->setPreferredPositioningMethods( QGeoPositionInfoSource::AllPositioningMethods );
++    CoreUtils::log( QStringLiteral( "Internal GPS provider" ), QStringLiteral( "Position backend: %1" ).arg( mGpsPositionSource->sourceName() ) );
++#endif
++
+     connect( mGpsPositionSource.get(), &QGeoPositionInfoSource::positionUpdated, this, &InternalPositionProvider::parsePositionUpdate );
+     connect( mGpsPositionSource.get(), &QGeoPositionInfoSource::errorOccurred, this, [ = ]( QGeoPositionInfoSource::Error positioningError )
+     {
+@@ -37,10 +61,30 @@ InternalPositionProvider::InternalPositionProvider( PositionTransformer &positio
+       {
+         qDebug() << "Internal GPS provider error" << QGeoPositionInfoSource::UpdateTimeoutError;
+       }
++
++#ifdef MM_LINUX_DESKTOP_POSITIONING
++      // Errors arrive asynchronously (e.g. GeoClue not reachable or access
++      // not authorized). Do not keep reporting a stale position.
++      // startUpdates() retries after such an error.
++      if ( positioningError != QGeoPositionInfoSource::UpdateTimeoutError && positioningError != QGeoPositionInfoSource::NoError )
++      {
++        setState( mmNoConnectionText(), State::NoConnection );
++        if ( mLastPosition.hasValidPosition() )
++        {
++          mLastPosition = GeoPosition();
++          emit positionChanged( mLastPosition );
++        }
++      }
++#endif
+     } );
+ 
+     mPositionSourceValid = true;
++#ifdef MM_LINUX_DESKTOP_POSITIONING
++    // Connected is set once the first valid coordinate is received
++    setState( mmConnectingText(), State::Connecting );
++#else
+     setState( tr( "Connected" ), State::Connected );
++#endif
+   }
+   else
+   {
+@@ -50,6 +94,9 @@ InternalPositionProvider::InternalPositionProvider( PositionTransformer &positio
+     );
+ 
+     mPositionSourceValid = false;
++#ifdef MM_LINUX_DESKTOP_POSITIONING
++    setState( mmNoConnectionText(), State::NoConnection );
++#endif
+   }
+ 
+   // now the same for satellites source
+@@ -72,6 +119,9 @@ InternalPositionProvider::InternalPositionProvider( PositionTransformer &positio
+     } );
+ 
+     mSatelliteSourceValid = true;
++#ifdef MM_LINUX_DESKTOP_POSITIONING
++    CoreUtils::log( QStringLiteral( "Internal GPS provider" ), QStringLiteral( "Satellite backend: %1" ).arg( mGpsSatellitesSource->sourceName() ) );
++#endif
+   }
+   else
+   {
+@@ -90,8 +140,23 @@ InternalPositionProvider::~InternalPositionProvider() = default;
+ 
+ void InternalPositionProvider::startUpdates()
+ {
++#ifdef MM_LINUX_DESKTOP_POSITIONING
++  if ( mPositionSourceValid )
++  {
++    // After an error the Qt source stays "running" without a GeoClue client
++    // and ignores startUpdates(); stop it first so that start retries.
++    if ( state() == State::NoConnection )
++      mGpsPositionSource->stopUpdates();
++
++    if ( state() != State::Connected )
++      setState( mmConnectingText(), State::Connecting );
++
++    mGpsPositionSource->startUpdates();
++  }
++#else
+   if ( mPositionSourceValid )
+     mGpsPositionSource->startUpdates();
++#endif
+ 
+   if ( mSatelliteSourceValid )
+     mGpsSatellitesSource->startUpdates();
+@@ -117,9 +182,11 @@ void InternalPositionProvider::closeProvider()
+ 
+ void InternalPositionProvider::parsePositionUpdate( const QGeoPositionInfo &position )
+ {
++#ifndef MM_LINUX_DESKTOP_POSITIONING
+   // if by any chance we are in wrong state (QML thinking that provider is not connected)
+   // emit connected signal here to know that the connection is OK
+   setState( tr( "Connected" ), State::Connected );
++#endif
+ 
+   // we create a local copy of position because on iOS we use QGeoPositionInfo::VerticalSpeed attribute as helper value
+   // for transformation, we need to remove it afterwards
+@@ -131,6 +198,11 @@ void InternalPositionProvider::parsePositionUpdate( const QGeoPositionInfo &posi
+     return;
+   }
+ 
++#ifdef MM_LINUX_DESKTOP_POSITIONING
++  // Desktop Linux: Connected only once a valid coordinate has been received
++  setState( tr( "Connected" ), State::Connected );
++#endif
++
+   // go over attributes and find if there are any changes from previous position, emit position update if so
+   bool positionDataHasChanged = false;
+ 

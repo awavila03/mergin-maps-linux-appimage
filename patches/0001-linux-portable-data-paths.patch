@@ -1,0 +1,187 @@
+Subject: Linux desktop: portable data paths
+
+Read-only PROJ/QGIS resources next to the executable, writable data under
+XDG (or QGIS_QUICK_DATA_PATH), configurable MM_PROJECTS_DIR.
+Base: MerginMaps/mobile e7000722e8402c92a26b6f598b46faaa6c084c3f
+---
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 8965e20..84a68ce 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -105,9 +105,11 @@ if (IOS)
+ elseif (ANDROID)
+   # Android sets this up automatically at runtime
+   set(QGIS_QUICK_DATA_PATH_DEFAULT "INPUT")
+-elseif (WIN)
++elseif (WIN OR LNX)
++  # LNX: relative value, resolved at runtime under the XDG data location
++  # (app/main.cpp); never the absolute build directory
+   set(QGIS_QUICK_DATA_PATH_DEFAULT "INPUT")
+-elseif (LNX OR MACOS)
++elseif (MACOS)
+   set(QGIS_QUICK_DATA_PATH_DEFAULT ${CMAKE_BINARY_DIR}/app/android/assets/qgis-data)
+ endif ()
+ 
+diff --git a/app/inputprojutils.cpp b/app/inputprojutils.cpp
+index 6841e02..a188eca 100644
+--- a/app/inputprojutils.cpp
++++ b/app/inputprojutils.cpp
+@@ -157,8 +157,9 @@ void InputProjUtils::setProjDir( const QString &appBundleDir )
+ 
+ void InputProjUtils::setCurrentCustomProjDir( const QString &dataDir )
+ {
+-#ifdef Q_OS_IOS
++#if defined( Q_OS_IOS ) || ( defined( Q_OS_LINUX ) && !defined( Q_OS_ANDROID ) && !defined( ANDROID ) )
+   // custom proj path has to be in data dir, not in the bundle
++  // (desktop Linux: the bundle may be read-only, e.g. AppImage)
+   mCurrentCustomProjDir = dataDir + "/qgis_data/proj_custom";
+ #else
+   Q_UNUSED( dataDir )
+diff --git a/app/main.cpp b/app/main.cpp
+index 33c0e24..53682ea 100644
+--- a/app/main.cpp
++++ b/app/main.cpp
+@@ -156,6 +156,78 @@
+ #include "activeproject.h"
+ #include "appsettings.h"
+ 
++// Desktop Linux only. Qt also defines Q_OS_LINUX on Android, and upstream
++// guards Android code with ANDROID, so both macros are excluded.
++#if defined( Q_OS_LINUX ) && !defined( Q_OS_ANDROID ) && !defined( ANDROID )
++#define MM_LINUX_DESKTOP
++#include <QDir>
++#include <QFileInfo>
++
++// Creates the directory if needed and checks that it is writable
++// (access(2) semantics, so read-only mounts are detected).
++static bool mmEnsureWritableDir( const QString &path )
++{
++  if ( path.isEmpty() || !QDir().mkpath( path ) )
++    return false;
++
++  const QFileInfo info( path );
++  return info.isDir() && info.isWritable();
++}
++
++// Absolute, clean path from an environment variable; empty if unset.
++static QString mmPathFromEnv( const char *name )
++{
++  const QString value = QString::fromLocal8Bit( qgetenv( name ) );
++  if ( value.isEmpty() )
++    return QString();
++
++  return QDir::cleanPath( QFileInfo( value ).absoluteFilePath() );
++}
++
++// Read-only PROJ and QGIS resources shipped with the application.
++static bool mmHasRequiredResources( const QString &dir )
++{
++  const QStringList required =
++  {
++    QStringLiteral( "/proj/proj.db" ),     // PROJ database (InputProjUtils)
++    QStringLiteral( "/resources/srs.db" ), // QGIS CRS database (pkgDataPath)
++    QStringLiteral( "/resources/qgis.db" ) // template for the QGIS user database
++  };
++
++  for ( const QString &file : required )
++  {
++    const QFileInfo info( dir + file );
++    if ( !info.isFile() || !info.isReadable() )
++      return false;
++  }
++  return true;
++}
++
++// Resources may stay on a read-only filesystem (AppImage): nothing is
++// written there at runtime. Writable data lives in the data directory.
++static QString mmLinuxResourcesDir( const QString &dataDir )
++{
++  const QString appDir = QCoreApplication::applicationDirPath();
++  const QStringList candidates =
++  {
++    appDir + QStringLiteral( "/../share/input/qgis-data" ), // install tree (cmake/InstallStep.cmake)
++    appDir + QStringLiteral( "/android/assets/qgis-data" )  // build tree (<build>/app/MerginMaps)
++  };
++
++  for ( const QString &candidate : candidates )
++  {
++    if ( mmHasRequiredResources( candidate ) )
++      return QDir::cleanPath( candidate );
++  }
++
++  // Upstream behaviour: resources inside the data directory
++  if ( !mmHasRequiredResources( dataDir ) )
++    qCritical() << "PROJ/QGIS resources not found next to the executable nor in" << dataDir;
++
++  return dataDir;
++}
++#endif
++
+ static QString getDataDir()
+ {
+ #ifdef QGIS_QUICK_DATA_PATH
+@@ -187,6 +259,27 @@ static QString getDataDir()
+   dataPathRaw = appLocation + "/" + dataPathRaw;
+ #endif
+ 
++#ifdef MM_LINUX_DESKTOP
++  // Writable per-user data, separate from the read-only resources.
++  // QGIS_QUICK_DATA_PATH from the environment takes precedence; otherwise
++  // a relative build value is placed under $XDG_DATA_HOME/<org>/<app>.
++  const QString envDataPath = mmPathFromEnv( "QGIS_QUICK_DATA_PATH" );
++  if ( !envDataPath.isEmpty() )
++  {
++    dataPathRaw = envDataPath;
++  }
++  else if ( QDir::isRelativePath( dataPathRaw ) )
++  {
++    dataPathRaw = QStandardPaths::writableLocation( QStandardPaths::AppDataLocation ) + "/" + dataPathRaw;
++  }
++
++  if ( !mmEnsureWritableDir( dataPathRaw ) )
++  {
++    qCritical() << "Data directory cannot be created or is not writable:" << dataPathRaw;
++    return QString();
++  }
++#endif
++
+   qputenv( "QGIS_QUICK_DATA_PATH", dataPathRaw.toUtf8().constData() );
+ #else
+   qDebug( "== Must set QGIS_QUICK_DATA_PATH in order to get QGIS Quick running! ==" );
+@@ -456,6 +549,24 @@ int main( int argc, char *argv[] )
+   QString dataDir = getDataDir();
+   QString projectDir = dataDir + "/projects";
+ 
++#ifdef MM_LINUX_DESKTOP
++  if ( dataDir.isEmpty() )
++    return 1;
++
++  // Configurable projects directory (also holds .logs and .temp).
++  // Existing content is used as is: nothing is migrated, moved or removed.
++  const QString envProjectsDir = mmPathFromEnv( "MM_PROJECTS_DIR" );
++  if ( !envProjectsDir.isEmpty() )
++    projectDir = envProjectsDir;
++
++  if ( !mmEnsureWritableDir( projectDir ) )
++  {
++    qCritical() << "Projects directory cannot be created or is not writable:" << projectDir;
++    return 1;
++  }
++  qDebug() << "Projects directory:" << projectDir;
++#endif
++
+ #ifdef MM_TEST
+   if ( tests.testingRequested() )
+   {
+@@ -496,7 +607,10 @@ int main( int argc, char *argv[] )
+ #ifdef Q_OS_WIN32
+   appBundleDir = QCoreApplication::applicationDirPath() + "\\qgis-data";
+ #endif
+-#ifdef Q_OS_LINUX
++#if defined( MM_LINUX_DESKTOP )
++  appBundleDir = mmLinuxResourcesDir( dataDir );
++  qDebug() << "Read-only resources directory:" << appBundleDir;
++#elif defined( Q_OS_LINUX )
+   appBundleDir = dataDir;
+ #endif
+ #ifdef Q_OS_MACOS

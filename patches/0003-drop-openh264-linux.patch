@@ -1,0 +1,17 @@
+Subject: Linux: build FFmpeg without OpenH264
+
+Base: MerginMaps/mobile e7000722e8402c92a26b6f598b46faaa6c084c3f
+---
+diff --git a/vcpkg.json b/vcpkg.json
+index 24729fb..62e46df 100644
+--- a/vcpkg.json
++++ b/vcpkg.json
+@@ -21,7 +21,7 @@
+             "avformat",
+             {
+               "name": "openh264",
+-              "platform": "linux | windows"
++              "platform": "windows"
+             },
+             "swresample",
+             "swscale"
