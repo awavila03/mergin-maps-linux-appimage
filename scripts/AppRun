@@ -1,0 +1,61 @@
+#!/bin/bash
+set -e
+
+APPDIR="$(dirname "$(readlink -f "$0")")"
+
+DATA_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/mergin-maps"
+DATA_DIR="$DATA_ROOT/share/input/qgis-data"
+PROJECTS_DIR="$HOME/Mergin Maps Projects"
+PROJECTS_LINK="$DATA_DIR/projects"
+
+# Inicializar recursos persistentes
+mkdir -p "$DATA_DIR"
+
+if [ ! -f "$DATA_DIR/proj/proj.db" ]; then
+    cp -an "$APPDIR/share/input/qgis-data/." "$DATA_DIR/"
+fi
+
+# Preparar directorio visible de proyectos
+mkdir -p "$PROJECTS_DIR"
+
+# Migrar proyectos existentes sin sobrescribir
+if [ -d "$PROJECTS_LINK" ] && [ ! -L "$PROJECTS_LINK" ]; then
+    cp -an "$PROJECTS_LINK/." "$PROJECTS_DIR/"
+
+    BACKUP="${PROJECTS_LINK}.backup.$(date +%Y%m%d-%H%M%S)"
+    mv "$PROJECTS_LINK" "$BACKUP"
+fi
+
+# Crear enlace simbolico
+if [ ! -e "$PROJECTS_LINK" ] && [ ! -L "$PROJECTS_LINK" ]; then
+    ln -s "$PROJECTS_DIR" "$PROJECTS_LINK"
+fi
+
+# Verificar destino del enlace
+if [ "$(readlink -f "$PROJECTS_LINK")" != "$(readlink -f "$PROJECTS_DIR")" ]; then
+    echo "Error: directorio de proyectos inesperado" >&2
+    exit 1
+fi
+
+# Bibliotecas privadas
+export LD_LIBRARY_PATH="$APPDIR/lib64"
+
+# QGIS y Qt
+export QGIS_PREFIX_PATH="$APPDIR"
+export QML_IMPORT_PATH="$APPDIR/qml"
+export QML2_IMPORT_PATH="$APPDIR/qml"
+export QT_PLUGIN_PATH="$APPDIR/bin"
+export PROJ_DATA="$DATA_DIR/proj"
+
+# Multimedia
+export QT_AUDIO_BACKEND=pulseaudio
+
+# Aceleracion grafica
+export QT_XCB_GL_INTEGRATION=xcb_glx
+export QSG_RHI_BACKEND=opengl
+unset QT_QUICK_BACKEND
+
+# Resolver ruta relativa del ejecutable
+cd "$DATA_ROOT"
+
+exec "$APPDIR/bin/MerginMaps" "$@"
