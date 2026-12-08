@@ -1,0 +1,34 @@
+# Build artifacts
+*.AppImage
+*.AppDir/
+*.deb
+*.whl
+*.zip
+*.tar.gz
+*.so
+*.so.*
+build/
+dist/
+deps/
+
+# Python
+__pycache__/
+*.pyc
+
+# Local configuration
+.env
+.env.*
+
+# Local compilation workspace
+/upstream/
+/build/
+/cache/
+/dist/
+
+# Generated AppImage files
+*.appimage
+*.zsync
+squashfs-root/
+
+# Temporary files
+*.log

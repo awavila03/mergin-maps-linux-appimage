@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Mergin Maps
+Comment=Captura y sincronizacion de datos geograficos
+Exec=MerginMaps
+Icon=merginmaps
+Type=Application
+Categories=Education;Geography;Science;
+Terminal=false
+StartupNotify=true
