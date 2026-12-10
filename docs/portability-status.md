@@ -1,4 +1,4 @@
-# Estado de la portabilidad Linux (etapas 6A–6D.4)
+# Estado de la portabilidad Linux (etapas 6A–6D.4 y v0.1.0-alpha)
 
 Base: Mergin Maps Mobile 2026.4.2, upstream e7000722e8402c92a26b6f598b46faaa6c084c3f,
 compilado desde el código fuente con Qt 6.10.3 (vcpkg) y los parches 0001–0004.
@@ -479,23 +479,316 @@ de 6D.4 no se modifica.
 - El cambio en AppRun corresponde a la **etapa 7**. La corrección de las rutas compiladas se
   revisará en 6D.6.
 
+## Etapa 6D.1: QGIS y PROJ (diagnóstico aprobado)
+
+Solo diagnóstico estático. Las pruebas exhaustivas (contextos de PROJ, rejillas,
+transformaciones verticales, `strace`) quedan para la beta.
+
+- QGIS 3.44.10 está enlazado estáticamente en `bin/MerginMaps`, con los proveedores incluidos.
+  PROJ 9.8.1 es `lib64/libproj.so.25`. `proj.db` declara la misma versión (EPSG v12.029).
+- Recursos en `share/input/qgis-data`: `proj/` (13 MB, con la rejilla
+  `us_nga_egm96_15.tif`), `resources/srs.db` y `resources/qgis.db`.
+- La aplicación (parche `MM_LINUX_DESKTOP`) localiza esos recursos junto al ejecutable,
+  indica a PROJ las rutas de búsqueda (la carpeta `proj/` incluida y `proj_custom` en los
+  datos del usuario) y fija la carpeta de datos de QGIS en la misma ruta.
+- Ningún registro de 6A–6D.4 contiene avisos de PROJ ni de sistemas de coordenadas.
+- `== Must set QGIS_PREFIX_PATH … ==` lo imprime Mergin Maps, no QGIS. No hay evidencia de
+  que `QGIS_PREFIX_PATH` ni `PROJ_DATA` sean necesarias; no se usan.
+- Ni `libproj` ni el código de QGIS contienen rutas `/work`. Las de `MerginMaps` son de GDAL
+  (6D.2) y QCA (6D.3).
+- QGIS busca `qgisbuildpath.txt` en `bin/`, `bin/..`, `bin/bin` y `bin/../../..`. Si existe,
+  toma de él las rutas de una carpeta de compilación. Ver la sección de la alfa.
+
+## v0.1.0-alpha: AppRun y AppImage (uso interno)
+
+### Árbol de origen
+
+`dist/install-mm-6c`, verificado contra `dist/test-6c/manifests/6c-final.tsv` (1264 entradas,
+IDÉNTICO). Incluye `bin/qt.conf` y los RUNPATH relativos (6A), y no incluye libdbus ni
+libsystemd (6B). También incluye `libqwayland.so` (6C.1) y `libxcb-cursor` con su licencia,
+con la misma SHA-256 que el manifiesto de 6C.2 (`10fc489c…` y `8ee3b982…`).
+
+### AppRun (`scripts/AppRun`)
+
+- No exporta nada para bibliotecas, plugins, QML, QGIS ni PROJ.
+- Elimina solo las variables heredadas que harían cargar bibliotecas, plugins o datos del
+  equipo:
+  - `LD_LIBRARY_PATH`, que tiene prioridad sobre RUNPATH;
+  - `QT_PLUGIN_PATH`, `QT_QPA_PLATFORM_PLUGIN_PATH`, `QML_IMPORT_PATH` y `QML2_IMPORT_PATH`;
+  - `QGIS_PREFIX_PATH` y `QGIS_PLUGINPATH`;
+  - `PROJ_DATA`, `PROJ_LIB`, `GDAL_DATA` y `GDAL_DRIVER_PATH`.
+
+  El resto del entorno de la sesión gráfica se conserva (no se usa `env -i`). `LD_PRELOAD` se
+  conserva porque es una decisión explícita del usuario.
+- Fija solo `QT_AUDIO_BACKEND=pulseaudio` (6D.4). No fija `QSG_RHI_BACKEND` ni
+  `QT_XCB_GL_INTEGRATION` (decisión D3).
+- Credenciales en texto plano (`USE_KEYCHAIN=FALSE`, solo para la alfa interna):
+  - `umask 077`;
+  - `~/.config/Lutra Consulting` y `~/.local/share/Lutra Consulting` quedan en `0700`, o
+    las rutas equivalentes de `XDG_CONFIG_HOME` y `XDG_DATA_HOME` si son absolutas;
+  - `Input.conf` queda en `0600` si existe.
+
+  No se modifican enlaces simbólicos ni entradas de otro usuario, y los permisos nunca se
+  cambian de forma recursiva. El `umask` lo heredan los procesos que lanza la aplicación
+  (por ejemplo, un navegador que no estuviera abierto).
+- Sin migración: las rutas nuevas son independientes de las del AppImage anterior
+  (`~/.local/share/mergin-maps`). La configuración `Lutra Consulting/Input.conf` es la misma
+  ruta que usaba upstream: en las pruebas se usa un perfil independiente.
+
+### Estructura y generación
+
+- AppDir: copia exacta del árbol de origen, con `bin/` en la raíz, más:
+  - `AppRun`;
+  - `merginmaps.desktop` (validado con `desktop-file-validate`; desde r2, con
+    `StartupWMClass=Input`);
+  - `merginmaps.png` y `.DirIcon`;
+  - `share/licenses/` con 127 avisos de vcpkg, la licencia de Mergin Maps (GPL-2.0 o
+    posterior) y la de libxcb-cursor0.
+- Herramientas fijadas en `cache/appimage-tools/`:
+  - appimagetool 1.9.1 (commit `8c8c91f`), SHA-256 `ed4ce84f…eb0`;
+  - type2-runtime 20251108, SHA-256 `2fca8b44…60d`.
+
+  Ambas sumas coinciden con las que GitHub publica para esos ficheros de la versión.
+- `scripts/build-appimage.sh` hace todo esto:
+  - verifica las herramientas y el árbol de origen;
+  - copia el árbol y comprueba la copia (manifiesto y aislamiento);
+  - añade los ficheros del AppImage y hace las comprobaciones estáticas;
+  - genera el AppImage con `SOURCE_DATE_EPOCH` (fecha del último commit). Si no puede
+    leerla, se detiene antes de crear la carpeta de salida;
+  - lo extrae de nuevo y lo compara con el manifiesto del AppDir;
+  - comprueba que la cabecera es el runtime fijado. Solo puede diferir en la sección
+    `.digest_md5`, de 16 bytes, que escribe appimagetool. La imagen debe ser mayor que el
+    runtime, y un error de `cmp` (código 2 o superior) o una salida no interpretable
+    detienen el script.
+
+  No sobrescribe una salida existente. Acepta una carpeta de salida opcional
+  (`scripts/build-appimage.sh [OUTPUT_DIR]`, por defecto `dist/appimage-<versión>`) para
+  regenerar sin tocar una imagen ya validada.
+- Resultado: `dist/appimage-0.1.0-alpha/MerginMaps-0.1.0-alpha-x86_64.AppImage`, 134 072 824
+  bytes (squashfs zstd de 127 MB; 1524 entradas, todas con propietario root). SHA-256
+  `7206f03d4ca81cc2f00d4da5e08f5711bc6d57fbbe42fc6bbb3bed82b11d22c4`. Dos generaciones con
+  las mismas entradas dieron el mismo SHA-256. Es la imagen usada en la validación funcional.
+- Resultado r2 (cierre de la alfa): `dist/appimage-0.1.0-alpha-r2/MerginMaps-0.1.0-alpha-x86_64.AppImage`,
+  134 072 824 bytes, SHA-256 `6040f90e7c5624914c81845787a2bd5c219d95dd00cc9ead39555660fd541e72`.
+  Único cambio respecto de la imagen validada: `StartupWMClass=Input` en `merginmaps.desktop`.
+  - Manifiestos de ambos AppDir: 1524 entradas; solo difiere `merginmaps.desktop`.
+  - Contenido extraído de la imagen validada comparado con el manifiesto r2: 1 diferencia
+    (`merginmaps.desktop`).
+  - Cabeceras de ambas imágenes: solo difieren los 16 bytes de `.digest_md5`.
+  - La imagen validada no se ha modificado (su `SHA256SUMS` coincide antes y después).
+  - Tras las correcciones A y B del script (sin regenerar la imagen), la comprobación de
+    cabecera corregida da por buena r2: 16 bytes distintos, todos dentro de `.digest_md5`.
+    El SHA-256 de r2 sigue siendo `6040f90e…1e72`.
+
+### Comprobaciones estáticas (A2)
+
+| Comprobación | Resultado |
+|---|---|
+| Copia = manifiesto 6C y aislamiento | IDÉNTICO; 0 inodos compartidos; 0 enlaces que escapan |
+| Contenido del AppImage = AppDir | IDÉNTICO (1524 entradas) |
+| Escritura para otros, setuid o setgid | Ninguna entrada |
+| Exportaciones del AppRun | Solo `QT_AUDIO_BACKEND=pulseaudio` |
+| `bin/` en la raíz | Sí |
+
+`qgisbuildpath.txt`, análisis estático:
+
+- El runtime monta la imagen en `$TMPDIR/.mount_<nombre>XXXXXX`, por defecto bajo `/tmp`.
+- Con `bin/` en la raíz, el último candidato `bin/../../..` es el directorio padre de
+  `$TMPDIR`. Con `/tmp` es `/`, donde solo puede escribir el administrador.
+- **Riesgo residual:** si `TMPDIR` apunta a una subcarpeta de `/tmp`, el candidato sería
+  `/tmp`, donde cualquier usuario puede escribir.
+- Ese riesgo desaparecería con `bin/` a tres niveles de profundidad dentro del AppDir
+  (`bin/../../..` quedaría dentro de la imagen) o con un parche a QGIS. Queda para la beta y
+  es obligatorio antes de publicar.
+- La verificación dinámica de los candidatos efectivos se hace en la sesión de validación.
+
+### Validación funcional (A1 + A5), Linux Mint 22.3
+
+Resultados informados por el equipo con la imagen `7206f03d…` y un perfil independiente
+(`XDG_*` en `dist/test-alpha/profile`):
+
+- Arranque directo del AppImage.
+- `qgisbuildpath.txt`: todos los candidatos devuelven `ENOENT` con el montaje predeterminado.
+- Entorno y bibliotecas: sin variables contaminantes ni bibliotecas externas inesperadas
+  según los filtros aplicados.
+- Inicio de sesión y descarga de proyectos desde Mergin Maps CE. Sesión y datos persisten
+  después de apagar el equipo.
+- Capas vectoriales y mapas base; superposición de los puntos de control en EPSG:32718 y
+  EPSG:4326.
+- A1: captura ajustada a PC-02 aprobada por Angel. La diferencia numérica se registró en la
+  regresión de r2 (abajo).
+- Digitalización de puntos, líneas y polígonos; longitud y superficie automáticas.
+- Formularios, listas dependientes y generación de códigos.
+- Fotografías con rutas relativas y nombres personalizados.
+- Sincronización bidireccional entre QGIS, Mergin Maps CE, el AppImage y Android.
+- Sonido durante la captura.
+- Enlaces externos: Chrome crea un perfil propio dentro del perfil de pruebas, por las
+  variables XDG.
+- Registro sin coincidencias con los patrones de errores de PROJ.
+- Integración de escritorio con una entrada temporal (`mm-alpha-test.desktop`,
+  `StartupWMClass=Input`, perfil aislado): menú de Cinnamon, icono, lanzamiento,
+  persistencia y agrupación en Plank. `xprop` devolvió `WM_CLASS = "MerginMaps", "Input"`.
+
+Observación no bloqueante: desde la terminal la aplicación abre directamente el último
+proyecto; desde la entrada del menú muestra la lista de proyectos descargados. En ambos casos
+se conservan la sesión y los datos. No se investiga ni se corrige en la alfa.
+
+### A1 definitivo y regresión funcional de r2
+
+Resultados informados por el equipo con la imagen r2 (`6040f90e…`) y el mismo perfil:
+
+- A1: nueva captura con snapping sobre PC-02 en «Observaciones de campo» (EPSG:4326),
+  guardada, sincronizada y consultada con PyQGIS sin cambiar la estructura de la capa.
+
+  | | X (°) | Y (°) |
+  |---|---|---|
+  | FID 2, referencia | −77.091924979000 | −11.725080627000 |
+  | FID 5, captura desde r2 | −77.091924978712 | −11.725080627104 |
+  | Diferencia absoluta | 2.88 × 10⁻¹⁰ | 1.04 × 10⁻¹⁰ |
+
+  Tolerancia: 1 × 10⁻⁸ ° por componente. Discrepancia horizontal aproximada: 0.034 mm.
+  **A1 aprobado.** Mide la concordancia matemática entre geometrías (snapping y
+  transformación), no la precisión instrumental ni la de un levantamiento GNSS.
+- Regresión de r2 aprobada: arranque desde la terminal; sesión y proyectos conservados;
+  digitalización, guardado y sincronización de la nueva observación; `mm-alpha-test.desktop`
+  apuntando a r2 y validado sin errores; arranque desde el menú de Cinnamon con la sesión y
+  los proyectos conservados; icono correcto; agrupación en Plank sin duplicados.
+
+### Seguridad del perfil de pruebas (solo metadatos)
+
+Revisión por permisos, propietarios, enlaces y nombres, sin abrir ningún archivo:
+
+- `dist/test-alpha`, `profile`, `config`, `data` y `cache`: `0700`.
+- `config/Lutra Consulting` y `data/Lutra Consulting`: `0700`. `Input.conf` y
+  `qgis-auth.db`: `0600`.
+- Ninguna entrada de otro propietario, setuid o setgid, ni con enlaces duros.
+- Entradas accesibles por grupo u otros (todas dentro de directorios `0700`, por lo que no son
+  alcanzables por otros usuarios):
+  - `cache/fontconfig` (`0755`), creado así por fontconfig;
+  - dos fotos del proyecto con `0664`. La foto capturada con el AppImage tiene `0600`, así
+    que estas dos no se crearon bajo el `umask 077` del AppRun. [H] Llegaron por
+    sincronización o por copia externa; no se ha determinado.
+- Enlaces simbólicos: tres, todos de Chrome (`Singleton*`). Uno apunta fuera del perfil, a la
+  carpeta de socket que Chrome crea en `/tmp`, propia y con `0700`. Es el comportamiento
+  normal de Chrome.
+- Configuración real (`~/.config/Lutra Consulting`, `~/.local/share/Lutra Consulting`): modo
+  y fecha sin cambios respecto de antes de las pruebas.
+
+### Incidencias durante la validación
+
+- Widgets numéricos y rutas de fotografías del proyecto de demostración: corregidos en el
+  proyecto QGIS, sin cambios en el AppImage.
+- Cinnamon falló y abrió su panel de recuperación (MATE). El escritorio se recuperó y Mergin
+  Maps siguió funcionando. No se ha establecido relación causal con el AppImage.
+
+### Auditoría del código definitivo
+
+`scripts/AppRun`:
+
+- Si `mkdir` o `chmod` fallan (por ejemplo, en un sistema de archivos de solo lectura), el
+  arranque se detiene con un error del shell (`set -eu`). Falla de forma cerrada; aceptable.
+- Requiere `HOME` definido aunque las variables XDG sean absolutas (`set -u`).
+- Entre la comprobación de enlace simbólico y `chmod` hay una carrera teórica. Exige que un
+  atacante pueda escribir en los directorios del propio usuario; despreciable.
+- Solo corrige `Input.conf`. Los archivos ya existentes creados con otro `umask` no se
+  corrigen (diseño: sin cambios recursivos); quedan protegidos por los directorios `0700`.
+- El `umask 077` lo heredan los procesos lanzados (navegador).
+- Variables de sesión como `QT_QUICK_CONTROLS_STYLE`, `QT_STYLE_OVERRIDE` o
+  `QT_QPA_PLATFORMTHEME` se conservan a propósito. Podrían cambiar la interfaz; no se ha
+  observado.
+
+`scripts/build-appimage.sh`:
+
+- `SOURCE_DATE_EPOCH` sale de la fecha del último commit (HEAD). **Implicación:** tras un
+  commit nuevo, el mismo contenido produce otro SHA-256, porque cambian las fechas del
+  squashfs. Reproducir una imagen exige generarla desde el mismo HEAD (o el mismo valor). El
+  mecanismo no se cambia en la alfa.
+- Corregido (B, revisión independiente): antes, si `git` fallaba se usaba 0 sin avisar.
+  Ahora `source_date_epoch` se calcula en el paso 1 y detiene el script si `git log` falla o
+  no devuelve un entero positivo.
+- Corregido (A, revisión independiente): antes, la comprobación de la cabecera usaba
+  `cmp … | awk … || true`, y un error de `cmp` sin salida daba un recuento de 0 y pasaba.
+  Ahora `check_header`:
+  - exige una única sección `.digest_md5` dentro del runtime;
+  - exige que la imagen sea mayor que el runtime, así que la cabecera se lee completa;
+  - compara con `cmp -l -n <tamaño del runtime>`, sin `head` ni sustitución de procesos;
+  - trata el código 0 como igual y el 1 como diferencias que se evalúan; el 2 o superior
+    detiene el script;
+  - detiene el script si la salida de `cmp` está vacía con código 1 o no tiene el formato
+    esperado;
+  - solo admite diferencias dentro de `.digest_md5`.
+- Pruebas aisladas de las dos funciones, extraídas del script sin ejecutar el empaquetado
+  (18 casos, todos con el resultado esperado):
+  - cabecera: r2 real (pasa); byte cambiado fuera (falla) y dentro (pasa) de
+    `.digest_md5`; imagen más corta que el runtime o igual a él (falla); imagen inexistente
+    o ilegible (falla, `cmp` código 2); runtime sin `.digest_md5` (falla); `cmp` simulado
+    que sale con 2 sin salida, con 1 sin salida o con 1 y salida basura (falla); imagen
+    idéntica al runtime más carga (pasa, `cmp` código 0);
+  - fecha: repositorio del proyecto (pasa); carpeta sin git, `git` simulado que devuelve
+    texto, nada o 0 (falla); la asignación en el script principal se detiene si falla.
+- Si falla a mitad, deja la carpeta de salida parcial; hay que apartarla a mano (diseño: no
+  borra nada).
+- No se ha comprobado con la red cortada que appimagetool no haga conexiones. Con
+  `--runtime-file`, `--no-appstream` y sin `UPDATE_INFORMATION` no debería necesitarlas.
+- Copia los avisos de todos los puertos de vcpkg, incluidos los que solo se usan para
+  compilar. Sobra alguno, pero no falta ninguno.
+- Depende de herramientas del equipo: `desktop-file-validate`, `readelf`, `cmp` (GNU, por
+  `-n`), `git`, `python3`.
+- Comprobaciones sintácticas: `bash -n` sobre `build-appimage.sh`; `sh -n` y `dash -n`
+  sobre `AppRun`. `shellcheck` no está instalado y no se ha usado.
+- El script corregido no se ha ejecutado de principio a fin (no se regenera el AppImage).
+
+### No comprobado en la alfa
+
+- Caso `TMPDIR` en una subcarpeta de `/tmp` (riesgo residual de `qgisbuildpath.txt`).
+- Integración mediante integradores de AppImage (Gear Lever, appimaged) con el `.desktop`
+  embebido; no se usaron para no tocar el perfil real.
+- Sesión Wayland, otras distribuciones y otros entornos gráficos (etapa 9).
+- Generación con la red cortada.
+- Ejecución completa de `build-appimage.sh` después de las correcciones A y B.
+- `shellcheck` (no instalado).
+
+### Regresión mínima para r2 (completada)
+
+Solo cambia el `.desktop` embebido; el AppRun y el resto del contenido son idénticos. El
+equipo informó los puntos 1 a 4 como correctos (ver «A1 definitivo y regresión funcional de
+r2»).
+
+1. `sha256sum -c` en `dist/appimage-0.1.0-alpha-r2`.
+2. `--appimage-extract merginmaps.desktop` y comprobar `StartupWMClass=Input`.
+3. Arranque desde la terminal con el perfil de pruebas: sesión y proyectos conservados.
+4. Entrada temporal del menú apuntando a la imagen r2: lanzamiento, icono y agrupación en
+   Plank.
+
 ## Pendiente
 
 - Aceleración GPU en Wayland y XWayland: etapa 9 (otras distribuciones y entornos gráficos).
   `glxinfo -B` en la sesión Wayland no se ejecutó.
 - Portapapeles bidireccional: sin validar en ninguna plataforma.
 - Entrada de texto en Wayland (acentos, ñ, ibus): sin validar. En X11, confirmada.
-- Audio (6D.4, cerrada): `QT_AUDIO_BACKEND=pulseaudio` se fijará en el AppRun en la etapa 7.
+- Audio (6D.4, cerrada): `QT_AUDIO_BACKEND=pulseaudio` ya está en el AppRun de la alfa.
   `libspa-journal` → libsystemd del anfitrión pasa al inventario de 6D.5. Validación en otras
   plataformas: etapa 9. Mejoras del lanzador: 3 observaciones, antes de reutilizarlo.
 - Bluetooth: backend Dummy (qtconnectivity se compiló sin BlueZ). Se tratará en la etapa 6F.
-- `libcap.so.2` y `libffi.so.8` se resuelven desde el anfitrión. Aviso `QGIS_PREFIX_PATH`
-  (etapa 6D).
+- `libcap.so.2` y `libffi.so.8` se resuelven desde el anfitrión (6D.5, beta). El aviso
+  `QGIS_PREFIX_PATH` es informativo (6D.1).
 - 6C.2: cerrada. Integración en la cadena de construcción y las dos observaciones de la
   reversión: etapa 8. 6G (traducciones de Qt y QGIS):
   pendiente de evaluar el coste de recompilación. ICU: no autorizado.
 - Identidad desktop y aviso del portal (`Connection already associated with an application
   ID`, que aparece en todos los modos): pendiente de una intervención de integración.
   `libqxdgdesktopportal` y `libqsvgicon`: observaciones pendientes.
-- Variables `QSG_RHI_BACKEND` y `QT_XCB_GL_INTEGRATION`: la prueba A/B en X11 no muestra que
-  sean necesarias; la decisión se tomará en el AppRun.
+- Variables `QSG_RHI_BACKEND` y `QT_XCB_GL_INTEGRATION`: no se fijan en el AppRun (D3). Se
+  reconsideran si la validación en Mint muestra problemas de dibujo.
+- Alfa interna: técnicamente cerrada con r2 (`6040f90e…1e72`); A1 y regresión aprobados.
+  El cierre no autoriza la distribución pública del ejecutable.
+- Antes de cualquier distribución pública:
+  - Seguridad: credenciales en texto plano (llavero o advertencia explícita); OpenSSL (6E);
+    certificados raíz (6D.3); profundidad de `bin/` o parche de `qgisbuildpath.txt`
+    (riesgo `TMPDIR`); firma de la imagen.
+  - Licencias: código fuente correspondiente (GPL); revisar los avisos de vcpkg
+    (sobreinclusivos) y los de las bibliotecas del sistema empaquetadas; marca y nombre.
+  - Compatibilidad: Wayland, otras distribuciones y entornos (etapa 9); `libcap.so.2` y
+    `libffi.so.8` del anfitrión (6D.5); Bluetooth (6F); traducciones (6G).
+  - Proceso: generación en CI, generación sin red y reproducibilidad independiente de
+    HEAD.
