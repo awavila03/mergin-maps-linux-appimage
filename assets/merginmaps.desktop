@@ -1,9 +1,11 @@
 [Desktop Entry]
 Name=Mergin Maps
-Comment=Captura y sincronizacion de datos geograficos
+Comment=Captura y sincronización de datos geográficos
 Exec=MerginMaps
 Icon=merginmaps
 Type=Application
-Categories=Education;Geography;Science;
+Categories=Science;Geography;
 Terminal=false
 StartupNotify=true
+StartupWMClass=Input
+X-AppImage-Version=0.1.0-alpha

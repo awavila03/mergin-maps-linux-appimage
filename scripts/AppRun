@@ -1,61 +1,71 @@
-#!/bin/bash
-set -e
+#!/bin/sh
+# AppRun for the Mergin Maps AppImage (v0.1.0-alpha, internal use).
+#
+# Bundled libraries are found through relative RUNPATHs and bundled Qt
+# plugins and QML modules through bin/qt.conf (stage 6A), so nothing is
+# exported for them. The QGIS and PROJ resources are located by the
+# application itself (share/input/qgis-data, stage 6D.1).
+#
+# Environment: the graphical session is passed through untouched. Only
+# variables that would make the bundled build load host libraries, plugins
+# or resource data are removed (the validated launchers never passed them).
+# The only variable set is QT_AUDIO_BACKEND (stage 6D.4).
+#
+# Credentials are stored in plain text (USE_KEYCHAIN=FALSE, internal alpha
+# only): files are created private (umask 077) and the settings and data
+# directories are kept at 0700, the credentials file at 0600. Symbolic
+# links and entries owned by someone else are never modified.
+set -eu
+umask 077
 
 APPDIR="$(dirname "$(readlink -f "$0")")"
 
-DATA_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/mergin-maps"
-DATA_DIR="$DATA_ROOT/share/input/qgis-data"
-PROJECTS_DIR="$HOME/Mergin Maps Projects"
-PROJECTS_LINK="$DATA_DIR/projects"
+# Library resolution: LD_LIBRARY_PATH takes precedence over RUNPATH
+unset LD_LIBRARY_PATH
+# Host Qt plugin and QML paths (incompatible binaries)
+unset QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QML_IMPORT_PATH QML2_IMPORT_PATH
+# QGIS prefix and plugins (also avoids a prefix outside the AppImage)
+unset QGIS_PREFIX_PATH QGIS_PLUGINPATH
+# PROJ and GDAL data and drivers from other versions
+unset PROJ_DATA PROJ_LIB GDAL_DATA GDAL_DRIVER_PATH
 
-# Inicializar recursos persistentes
-mkdir -p "$DATA_DIR"
-
-if [ ! -f "$DATA_DIR/proj/proj.db" ]; then
-    cp -an "$APPDIR/share/input/qgis-data/." "$DATA_DIR/"
-fi
-
-# Preparar directorio visible de proyectos
-mkdir -p "$PROJECTS_DIR"
-
-# Migrar proyectos existentes sin sobrescribir
-if [ -d "$PROJECTS_LINK" ] && [ ! -L "$PROJECTS_LINK" ]; then
-    cp -an "$PROJECTS_LINK/." "$PROJECTS_DIR/"
-
-    BACKUP="${PROJECTS_LINK}.backup.$(date +%Y%m%d-%H%M%S)"
-    mv "$PROJECTS_LINK" "$BACKUP"
-fi
-
-# Crear enlace simbolico
-if [ ! -e "$PROJECTS_LINK" ] && [ ! -L "$PROJECTS_LINK" ]; then
-    ln -s "$PROJECTS_DIR" "$PROJECTS_LINK"
-fi
-
-# Verificar destino del enlace
-if [ "$(readlink -f "$PROJECTS_LINK")" != "$(readlink -f "$PROJECTS_DIR")" ]; then
-    echo "Error: directorio de proyectos inesperado" >&2
-    exit 1
-fi
-
-# Bibliotecas privadas
-export LD_LIBRARY_PATH="$APPDIR/lib64"
-
-# QGIS y Qt
-export QGIS_PREFIX_PATH="$APPDIR"
-export QML_IMPORT_PATH="$APPDIR/qml"
-export QML2_IMPORT_PATH="$APPDIR/qml"
-export QT_PLUGIN_PATH="$APPDIR/bin"
-export PROJ_DATA="$DATA_DIR/proj"
-
-# Multimedia
+# 6D.4: without it, Qt selects PipeWire and the app stops when the capture
+# sound is created
 export QT_AUDIO_BACKEND=pulseaudio
 
-# Aceleracion grafica
-export QT_XCB_GL_INTEGRATION=xcb_glx
-export QSG_RHI_BACKEND=opengl
-unset QT_QUICK_BACKEND
+xdg_dir() {   # $1 variable value, $2 default: the XDG rule (absolute paths only)
+    case "$1" in
+        /*) printf '%s\n' "$1" ;;
+        *)  printf '%s\n' "$2" ;;
+    esac
+}
 
-# Resolver ruta relativa del ejecutable
-cd "$DATA_ROOT"
+private_dir() {   # $1 directory: create it, or set 0700 on an existing own one
+    if [ -L "$1" ]; then
+        echo "AppRun: $1 es un enlace simbólico; no se modifican sus permisos" >&2
+    elif [ -d "$1" ]; then
+        if [ -O "$1" ]; then
+            chmod 0700 "$1"
+        else
+            echo "AppRun: $1 no pertenece al usuario; no se modifican sus permisos" >&2
+        fi
+    elif [ ! -e "$1" ]; then
+        mkdir -p "$1"
+        chmod 0700 "$1"
+    fi
+}
+
+private_file() {   # $1 existing own regular file: set 0600
+    if [ -f "$1" ] && [ ! -L "$1" ] && [ -O "$1" ]; then
+        chmod 0600 "$1"
+    fi
+}
+
+CONFIG_DIR="$(xdg_dir "${XDG_CONFIG_HOME:-}" "$HOME/.config")/Lutra Consulting"
+DATA_DIR="$(xdg_dir "${XDG_DATA_HOME:-}" "$HOME/.local/share")/Lutra Consulting"
+
+private_dir "$CONFIG_DIR"        # Input.conf: login, password and token
+private_file "$CONFIG_DIR/Input.conf"
+private_dir "$DATA_DIR"          # QGIS profile (qgis-auth.db), projects, logs
 
 exec "$APPDIR/bin/MerginMaps" "$@"
